@@ -558,6 +558,35 @@ in
     $DRY_RUN_CMD ${pkgs.rustup}/bin/rustup component add rust-analyzer rust-src || true
   '';
 
+  # Orcaアプリ(https://www.onorca.dev/, bundle id: com.stablyai.orca)の
+  # 一部設定をdotfilesでPC間共有する。
+  #
+  # Orca本体はディスクイメージ(dmg)からインストールしたアプリであり、Homebrew/Nixでは
+  # 管理していない(このhome.nixが管理するのは後述の設定ファイルのみ)。
+  # なお、Homebrewには同名の`orca`(cask)が存在するが、これはPlotlyのグラフを画像化する
+  # 別プロジェクト(plotly/orca)であり、このOrcaアプリとは無関係の別物なので注意。
+  #
+  # orca-data.jsonはOrcaのアプリ状態全体のダンプ(repos/sshTargets/telemetry.installId等の
+  # マシン・セッション固有データを含む)であり、home.fileでファイル全体を管理すると
+  # /nix/storeへの読み取り専用シンボリックリンクになりOrcaが書き込めなくなる。
+  # そのためjqでsettings以下の特定キーだけを既存ファイルにマージする。
+  # Orca起動中は次回のアプリ内変更で上書きされる可能性があるため、
+  # `home-manager switch`前にOrcaを終了しておくこと。
+  home.activation.orcaSettings = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    orcaDataFile="$HOME/Library/Application Support/orca/profiles/local-default/orca-data.json"
+    if [ -f "$orcaDataFile" ]; then
+      $DRY_RUN_CMD ${pkgs.jq}/bin/jq \
+        --arg workspaceDir "$HOME/dev/orca" \
+        --arg theme "dark" \
+        --arg soundId "ding" \
+        '.settings.workspaceDir = $workspaceDir
+          | .settings.theme = $theme
+          | .settings.notifications.customSoundId = $soundId' \
+        "$orcaDataFile" > "$orcaDataFile.tmp" \
+        && $DRY_RUN_CMD mv "$orcaDataFile.tmp" "$orcaDataFile"
+    fi
+  '';
+
   home.file.".emacs.d/init.el".text = ''
     ;;; -*- lexical-binding: t; -*-
     ;; C-h を Backspace に変更
