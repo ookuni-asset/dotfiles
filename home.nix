@@ -856,6 +856,14 @@ in
     # EDITOR = "emacs";
   };
 
+  # Ollama: ローカルLLMのランタイム。launchdエージェント(ログイン時起動・
+  # クラッシュ時再起動)として常駐させる。ollama本体もこのモジュールが
+  # home.packagesに追加するため、home.packages側には書かない。
+  # Metal GPUを使うためDockerの外(Mac側)で動かし、devcontainerからは
+  # host.docker.internal:11434で接続する。待ち受けはデフォルトの
+  # 127.0.0.1:11434のまま(LANには公開しない)。
+  services.ollama.enable = true;
+
   # Let Home Manager install and manage itself.
   programs.home-manager.enable = true;
 }
