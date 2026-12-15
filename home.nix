@@ -587,6 +587,11 @@ in
     fi
   '';
 
+  # Rex(Homebrew cask `rex-app`)の設定。~/.config/rex/init.lua を管理する。
+  xdg.configFile."rex/init.lua".text = ''
+    rex.bind("cmd+c", "pane.copy")
+  '';
+
   home.file.".emacs.d/init.el".text = ''
     ;;; -*- lexical-binding: t; -*-
     ;; C-h を Backspace に変更
