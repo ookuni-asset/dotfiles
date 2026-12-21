@@ -14,6 +14,18 @@ let
       throw ("環境変数 $" + name + " を取得できませんでした。"
         + "home.nixはimpure評価(home-manager switch)を前提にしています。");
 
+  # frex: Rex用のファイルツリー/ビューア(https://github.com/antonarhipov/frex)。
+  # nixpkgs未収録のためrevで固定して取得する。更新するときはrevを書き換え、
+  # hashは `nix-prefetch-url --unpack <archive url>` → `nix hash convert --to sri` で求める。
+  # Pygments(シンタックスハイライト)入りのPythonで動かす。
+  frexSrc = pkgs.fetchFromGitHub {
+    owner = "antonarhipov";
+    repo = "frex";
+    rev = "27b3e5508b1d7096aa7e33403ef1a70016cb6966";
+    hash = "sha256-d6tBVtD+lFnkwwEyt4RqSLFK6VZee47op+Mg6lxHk4U=";
+  };
+  frexPython = pkgs.python3.withPackages (ps: [ ps.pygments ]);
+
   # hunk: ターミナルdiffビューア(https://hunk.dev)。nixpkgs未収録のため、
   # hunk自身のflakeをbuiltins.getFlakeで直接参照している。lockファイルを
   # 介さないため、home-manager switchのたびにgithub:modem-dev/hunkの
@@ -590,6 +602,21 @@ in
   # Rex(Homebrew cask `rex-app`)の設定。~/.config/rex/init.lua を管理する。
   xdg.configFile."rex/init.lua".text = ''
     rex.bind("cmd+c", "pane.copy")
+
+    -- frex: Cmd+Shift+E でプロジェクトのファイルツリー/ビューアを同じタブの左に開く。
+    -- 本体とPygments入りPythonはNixストアのもの(let節のfrexSrc/frexPython)。
+    require("frex").setup{
+      python = "${frexPython}/bin/python",
+    }
+  '';
+
+  # frex.lua: frex本体(Nixストア)を指すローダー。install.shが生成するものと同じ形で、
+  # init.luaをNixで管理しているためinstall.shを使わずここで管理する。
+  xdg.configFile."rex/frex.lua".text = ''
+    local root = "${frexSrc}"
+    local frex = dofile(root .. "/lua/frex.lua")
+    frex.root = root
+    return frex
   '';
 
   home.file.".emacs.d/init.el".text = ''

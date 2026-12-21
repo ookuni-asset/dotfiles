@@ -20,6 +20,16 @@ Rex（ターミナルマルチプレクサ）の設定をまとめたディレ�
   - Font size: 14 pt
   - Line height: 5 %
 
+## frex（ファイルツリー/ビューア）
+
+[antonarhipov/frex](https://github.com/antonarhipov/frex) を使い、`Cmd+Shift+E` で同じタブの左にプロジェクトのツリーを開く。
+`install.sh` は Nix 管理の `init.lua` に追記できないため使わない。本体（`fetchFromGitHub` でrev固定）と
+Pygments入りPythonは `home.nix` のNixストアから使い、`init.lua` と `frex.lua`（ローダー）も `home.nix` で管理する。
+新しい環境でも `home-manager switch` だけで揃う。
+
+- 更新: `home.nix` の `frexSrc` の `rev` と `hash` を書き換える（求め方は `home.nix` のコメント参照）
+- ツリーを右に出したいときは、Rex の Move Pane Right（⌥⇧⌘→）で動かすと次回以降も右に開く
+
 ## 移行元（Herdr / Ghostty）で移さなかったもの
 
 - Ghostty `font-size = 16`、`adjust-cell-height = 10%`: 上記の設定を意図して選んだ
