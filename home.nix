@@ -25,6 +25,49 @@ let
     hash = "sha256-d6tBVtD+lFnkwwEyt4RqSLFK6VZee47op+Mg6lxHk4U=";
   };
   frexPython = pkgs.python3.withPackages (ps: [ ps.pygments ]);
+  # frexのビューアで E(大文字)を押すと$VISUAL/$EDITORでファイルを開く(未設定ならvi)。
+  # git commitなどほかのツールには影響させず、frexだけEmacs(ターミナル版)で開くため、
+  # 環境変数を設定してからPythonを起動するラッパーを挟む。ツリーが起動するビューアにも
+  # 環境変数が引き継がれる。
+  frexLauncher = pkgs.writeShellScript "frex-python" ''
+    export VISUAL="${config.programs.emacs.finalPackage}/bin/emacs -nw"
+    exec ${frexPython}/bin/python "$@"
+  '';
+  # ツリーはビューアを`rex run`で別ペインとして起動する。このとき環境変数は引き継がれない
+  # (ツリー側にVISUALがあってもビューアには届かず、Eがviで開いてしまう)。
+  # 一方、ツリーはビューアを動かすPythonとして、ソースの`.venv/bin/python`があればそれを使う
+  # (installerのvenvの置き場所)。そこにラッパーを置いて、ビューアにもVISUALを届ける。
+  #
+  # あわせて、Emacsを終了したらビューアのタブも閉じてツリーに戻るよう(開いているファイルが
+  # なくなればビューアのペインごと閉じる)、viewer.pyのexternal_editに数行足している。frexには設定項目がないためソースを書き換えており、
+  # rev固定のソースに対する置換なので、対象の行が見つからなければビルドが失敗する
+  # (frexを更新したときは、この置換が今も当たるか確認すること)。
+  frexRoot = pkgs.runCommand "frex-root" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    cp -r ${frexSrc} $out
+    chmod -R u+w $out
+    mkdir -p $out/.venv/bin
+    ln -s ${frexLauncher} $out/.venv/bin/python
+
+    python3 - "$out/frex/viewer.py" <<'PY'
+    import sys
+    path = sys.argv[1]
+    src = open(path).read()
+    old = "        d.reload()\n        # Back where you were"
+    new = (
+        "        d.reload()\n"
+        "        # (dotfiles) Emacsを終了したら、このファイルのタブも閉じてツリーに戻る\n"
+        "        self.close(self.docs.index(d), force=True)\n"
+        "        self.focus_tree()\n"
+        "        if not self.docs:  # 開いているファイルがなくなったら、ビューアのペインも閉じる\n"
+        "            self.quitting = True\n"
+        "        self.dirty = True\n"
+        "        return\n"
+        "        # Back where you were"
+    )
+    assert src.count(old) == 1, "frex: external_editの置換対象が見つかりません"
+    open(path, "w").write(src.replace(old, new))
+    PY
+  '';
 
   # hunk: ターミナルdiffビューア(https://hunk.dev)。nixpkgs未収録のため、
   # hunk自身のflakeをbuiltins.getFlakeで直接参照している。lockファイルを
@@ -484,17 +527,111 @@ in
   xdg.configFile."rex/init.lua".text = ''
     rex.bind("cmd+c", "pane.copy")
 
-    -- frex: Cmd+Shift+E でプロジェクトのファイルツリー/ビューアを同じタブの左に開く。
-    -- 本体とPygments入りPythonはNixストアのもの(let節のfrexSrc/frexPython)。
-    require("frex").setup{
-      python = "${frexPython}/bin/python",
+    -- Visual Studio Codeに寄せて、Ctrl+`で画面下部に、高さ25%のターミナルを開く。
+    -- (VS Codeのようなトグルではなく、押すたびに新しいペインを追加する)
+    -- どのペインにフォーカスがあっても、同じタブの「一番初めからあるターミナル」の下に開く。
+    -- frexのツリー(Files)とビューア(Viewer)は除き、残りのターミナルのうち
+    -- IDが最小(=最も古い。IDは時刻順)のものを選ぶ。見つからなければフォーカス中のペインの下に開く。
+    -- pane.splitは割合を指定できず常に50%になる。session.new_splitのratioも効かない。
+    -- 分割した直後にsession.resize_paneで境界を動かしても、あとからRexが50%に戻してしまう
+    -- (実測では、分割から0.1秒以上あけてから動かすと25%のまま残る)。
+    -- 設定ファイルのアクションではrex.sleepが使えないため、/bin/sleepをrex.execで
+    -- 呼んで待っている(待っている間もRexはキー入力を処理できる)。
+    -- 新しいターミナルは、基準にしたペインのフォアグラウンドプロセスの作業ディレクトリで開く。
+    rex.action{
+      name  = "terminal_bottom",
+      title = "Open Terminal at Bottom (25%)",
+      run   = function(ctx, args)
+        local terminal = "com.superlogical.terminal"
+        local shell = terminal .. ".shell"
+
+        -- viewの中から、ブロック(block_idとflavorを持つ表)を再帰的に集める
+        local function collect(node, out)
+          if type(node) ~= "table" then return end
+          if node.block_id and node.flavor then out[#out + 1] = node end
+          for _, v in pairs(node) do collect(v, out) end
+        end
+
+        -- フォーカス中のペインがあるタブの、一番古いターミナルを探す
+        local anchor = ctx.block_id
+        local view = rex.session.view{}
+        if view and view.windows then
+          for _, w in ipairs(view.windows) do
+            local blocks = {}
+            collect(w, blocks)
+            local inWindow = false
+            for _, b in ipairs(blocks) do
+              if b.block_id == ctx.block_id then inWindow = true end
+            end
+            if inWindow then
+              local ids = {}
+              for _, b in ipairs(blocks) do
+                if b.flavor == shell and b.label ~= "Files" and b.label ~= "Viewer" then
+                  ids[#ids + 1] = b.block_id
+                end
+              end
+              table.sort(ids)
+              if ids[1] then anchor = ids[1] end
+            end
+          end
+        end
+
+        local cwd
+        local proc = rex.block.call(terminal, "process", { block_id = anchor })
+        if proc and proc.foreground and proc.foreground.cwd then
+          cwd = proc.foreground.cwd
+        end
+
+        local split, err = rex.session.new_split{
+          anchor_id = anchor,
+          direction = "vertical",
+          side      = "after",
+          focus     = true,
+          layout    = rex.layout.block{
+            flavor  = shell,
+            options = cwd and { cwd = cwd } or nil,
+          },
+        }
+        if err ~= nil then error(err, 0) end
+
+        rex.exec({ "/bin/sleep", "0.3" })
+
+        local _, rerr = rex.session.resize_pane{
+          direction       = "vertical",
+          before_block_id = anchor,
+          after_block_id  = split.block_ids[1],
+          ratio           = 0.75,
+        }
+        if rerr ~= nil then error(rerr, 0) end
+      end,
     }
+    rex.bind("ctrl+`", "terminal_bottom")
+
+    -- frex: Cmd+B でプロジェクトのファイルツリー/ビューアを同じタブの左に開く。
+    -- (frexの既定はCmd+Shift+E。Visual Studio Codeのサイドバー開閉に合わせて変更)
+    -- 本体とPygments入りPythonはNixストアのもの(let節のfrexSrc/frexPython)。
+    -- ビューアでEを押すとEmacs(ターミナル版)で開く(let節のfrexLauncherが$VISUALを設定)。
+    require("frex").setup{
+      key = "cmd+b",
+      external_editor = true, -- e/Enter(ビューア)とツリーのe/Enterで、内蔵エディタでなく$VISUAL(Emacs)を開く
+      python = "${frexLauncher}",
+    }
+  '';
+
+  # frexのキー設定。ツリーでEnterを押すと、ビューアで表示するのではなく、そのファイルを
+  # Emacs(ターミナル版)で開く(external_editor = trueと組み合わせる)。
+  # 値を書いたアクションの既定キーは置き換わり、他のアクションが持っていた同じキーは外れる。
+  # ここではEnterが`open`(ビューアで表示)から`edit`に移る。フォルダの開閉は→/←(l/h)を使う。
+  # ビューアで表示するだけなら、o/Spaceを使う。
+  xdg.configFile."frex/keys.conf".text = ''
+    [tree]
+    edit = e enter
   '';
 
   # frex.lua: frex本体(Nixストア)を指すローダー。install.shが生成するものと同じ形で、
   # init.luaをNixで管理しているためinstall.shを使わずここで管理する。
   xdg.configFile."rex/frex.lua".text = ''
-    local root = "${frexSrc}"
+    local root = "${frexRoot}"
     local frex = dofile(root .. "/lua/frex.lua")
     frex.root = root
     return frex
