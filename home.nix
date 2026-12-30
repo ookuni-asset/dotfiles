@@ -32,54 +32,6 @@ let
   # 最新コミットを再取得する(バージョン固定はできない)。
   hunkFlake = builtins.getFlake "github:modem-dev/hunk";
 
-  # herdr用: prefix+dで「左claude・中央シェル・右yazi(幅比3:5:2)」の
-  # 3ペイン構成を持つ新規ワークスペースを作る。herdrのpane split --ratioは
-  # 分割元(左側)ペインの取り分なので、まず0.3で切り出し、残り0.7を
-  # さらに0.7142857(5/7)で切ることで全体比3:5:2を実現している。
-  herdrDevLayoutScript = pkgs.writeShellScriptBin "herdr-dev-layout" ''
-    set -euo pipefail
-
-    cwd="''${HERDR_ACTIVE_PANE_CWD:-$HOME}"
-
-    create=$(herdr workspace create --cwd "$cwd" --focus)
-    p1=$(echo "$create" | jq -r '.result.root_pane.pane_id')
-
-    s1=$(herdr pane split "$p1" --direction right --ratio 0.3)
-    p2=$(echo "$s1" | jq -r '.result.pane.pane_id')
-
-    s2=$(herdr pane split "$p2" --direction right --ratio 0.7142857)
-    p3=$(echo "$s2" | jq -r '.result.pane.pane_id')
-
-    herdr pane run "$p1" claude
-    herdr pane run "$p3" yazi
-  '';
-
-  # yaziからClaudeへファイルパスを渡すためのスクリプト。本来はドラッグ&ドロップで
-  # 実現したいが、herdr内部ペイン間のドラッグ&ドロップは現状herdr自体に
-  # その機能がなく、Ghostty(外部アプリへのドラッグアウト)側の問題とは別に
-  # herdr側の実装待ちとなっている。
-  #
-  # 代わりに、herdrの socket API(`pane send-text`)でペインIDを直接指定して
-  # 文字列を送り込む。フォーカスの状態に一切依存しないため、
-  # 「ドロップ先ではなくフォーカス中のペインに入ってしまう」問題が起きない。
-  #
-  # 対象のClaudeペインは、レイアウトが「claude/yazi」の2ペインでも
-  # 「claude/emacs/yazi」の3ペインでも(=Claudeペインが隣か2つ隣かが
-  # 変わっても)対応できるよう、hop数を数えるのではなく「同じworkspace内で
-  # agent=claudeのペイン」を`herdr agent list`から検索する方式にしている。
-  # 自分のいるworkspace IDは、herdrがペインの子プロセスに設定する
-  # $HERDR_WORKSPACE_ID環境変数から取得する(フォーカスに依存しない)。
-  yaziSendToClaudeScript = pkgs.writeShellScriptBin "yazi-send-to-claude" ''
-    set -euo pipefail
-
-    path="$1"
-    claude_pane=$(herdr agent list | jq -r --arg ws "''${HERDR_WORKSPACE_ID:-}" \
-      '.result.agents[] | select(.workspace_id == $ws and .agent == "claude") | .pane_id' | head -n1)
-
-    if [ -n "$claude_pane" ]; then
-      herdr pane send-text "$claude_pane" "$path"
-    fi
-  '';
 in
 {
   imports = [ hunkFlake.homeManagerModules.default ];
@@ -117,10 +69,7 @@ in
     glow     # ターミナル上でMarkdownをレンダリングしてプレビューする
     go       # Go言語のツールチェーン(コンパイラ・go fmt・go test等)
     gopls    # Go公式のLSPサーバー。Emacsのeglotから利用する
-    herdr    # コーディングエージェント向けランタイム。ターミナルを常時稼働させ、どこでもエージェントを実行できる
-    herdrDevLayoutScript # herdr prefix+d用: claude/シェル/yaziの3ペインworkspaceを自動生成
-    yaziSendToClaudeScript # yazi <A-c>用: ホバー中のファイルパスを同じworkspaceのClaudeペインへ送る
-    jq       # JSONを整形・抽出するコマンドラインツール。herdr-dev-layout/yazi-send-to-claudeがAPI応答のパースに使う
+    jq       # JSONを整形・抽出するコマンドラインツール
     nkf      # 文字コード変換ツール。Shift_JISやEUC-JPなど日本語の文字コードを判定・変換する
     nodejs   # JavaScriptのランタイム。npm/npxも含む
     phpactor # PHPのLSPサーバー。Emacsのeglotから利用する
@@ -133,7 +82,6 @@ in
     typescript-language-server # tsserverをLSPプロトコルに変換するサーバー。Emacsのeglotから利用する
     uv       # Pythonのパッケージ・仮想環境マネージャー。pipより大幅に高速
     wget     # URLを指定してファイルをダウンロードする
-#    yazi     # レイアウトをカスタマイズした状態でインストールするためprograms.yaziで設定
     yt-dlp   # YouTube等の動画ダウンローダー。ffmpegと組み合わせてMP3抽出もできる
     zoxide   # cdコマンドの強化版。過去の移動履歴から頻度の高いディレクトリにジャンプできる
   ];
@@ -440,11 +388,11 @@ in
     enableGitIntegration = true;
     enableClaudeIntegration = true; # ~/.claude/skills/hunk-reviewにレビュースキルをリンク
     settings = {
-      theme = "catppuccin-mocha"; # Ghostty/Emacs/herdr/batと合わせてCatppuccin Mochaに統一
+      theme = "catppuccin-mocha"; # Ghostty/Emacs/batと合わせてCatppuccin Mochaに統一
     };
   };
 
-  # bat: Ghostty/Emacs/herdr/hunkと同じCatppuccin Mochaに揃える。batは
+  # bat: Ghostty/Emacs/hunkと同じCatppuccin Mochaに揃える。batは
   # Catppuccin系テーマを標準でバンドルしているため、名前を指定するだけでよい。
   #
   # テーマ指定にはもう一つ理由があり、themeを明示しない場合batは背景が
@@ -457,73 +405,6 @@ in
     enable = true;
     config = {
       theme = "Catppuccin Mocha";
-    };
-  };
-
-  # yazi: ターミナルファイラー。デフォルトは親ディレクトリ/カレント/プレビューの
-  # 3ペイン表示。親ペインは幅0で非表示にしつつ、カレント一覧とプレビューは
-  # 1:1で表示する。プレビュー幅を0にしていた以前の設定では、ファイルに
-  # カーソルを合わせても中身が見えず、Enterで開くとyaziのUIごと$PAGER(less)に
-  # 置き換わってしまっていた(カーソル移動だけで中身を確認できなかった)ため。
-  programs.yazi = {
-    enable = true;
-    settings = {
-      mgr = {
-        ratio = [ 0 1 1 ];
-      };
-    };
-    # 普段Emacsを使っており、yazi標準のvim風キー(hjkl)に使いづらさを感じるため、
-    # メイン画面(mgr)にEmacs風のC-f/C-b(左右=ディレクトリの出入り)と
-    # C-n/C-p(上下移動)を追加する。デフォルトのhjklや矢印キーは残したまま、
-    # 追加のエイリアスとして機能する(prepend_keymapはデフォルトを上書きせず
-    # 前段に追加する)。
-    #
-    # トレードオフ: mgr画面のC-f/C-bは元々「1画面分ページスクロール」
-    # (vim/lessと同じ慣習)に割り当てられており、この変更で使えなくなる
-    # (半ページスクロールのC-u/C-dはそのまま残る)。
-    # なお、リネームや検索の入力欄(inputモード)ではyazi自身が元々
-    # C-f/C-b=1文字前後移動、C-n/C-p=履歴の次/前というEmacs風の割り当てを
-    # 採用済みで、今回の変更によりメイン画面もそれと一貫した挙動になる。
-    # yazi標準の<Enter>は「開く(open)」に割り当たっており、ファイルだけでなく
-    # ディレクトリに対しても発動する。ディレクトリの場合、テキスト用opener
-    # (${EDITOR:-vi}、本設定ではEDITOR未設定のためvi)がそのディレクトリを
-    # 開こうとし、Vimの内蔵ファイラーnetrwが全画面表示される
-    # (lessの全画面ページャに見た目が近いため紛らわしい)。
-    # <Right>やlキーの「enter(ディレクトリへ入る)」では発生しない。
-    #
-    # yazi公式のsmart-enterプラグイン(ホバー中の項目がディレクトリなら
-    # enter、ファイルならopenを自動選択する)と同じロジックをネットワーク
-    # 取得なしで直接組み込む。
-    # 出典: https://github.com/yazi-rs/plugins/blob/main/smart-enter.yazi/main.lua
-    plugins = {
-      smart-enter = pkgs.writeTextDir "main.lua" ''
-        --- @since 25.5.31
-        --- @sync entry
-
-        local function setup(self, opts) self.open_multi = opts.open_multi end
-
-        local function entry(self)
-        	local h = cx.active.current.hovered
-        	ya.emit(h and h.cha.is_dir and "enter" or "open", { hovered = not self.open_multi })
-        end
-
-        return { entry = entry, setup = setup }
-      '';
-    };
-    keymap = {
-      mgr.prepend_keymap = [
-        { on = [ "<Enter>" ]; run = "plugin smart-enter"; desc = "Enter the child directory, or open the file"; }
-        { on = [ "<C-f>" ]; run = "enter"; desc = "Enter the child directory (Emacs風)"; }
-        { on = [ "<C-b>" ]; run = "leave"; desc = "Back to the parent directory (Emacs風)"; }
-        { on = [ "<C-n>" ]; run = "arrow next"; desc = "Next file (Emacs風)"; }
-        { on = [ "<C-p>" ]; run = "arrow prev"; desc = "Previous file (Emacs風)"; }
-
-        # ホバー中(または選択中)のファイルの絶対パスを、同じworkspace内の
-        # Claudeペインへフォーカスに関係なく送り込む(yazi-send-to-claudeスクリプト)。
-        # %s1はyazi組み込みのプレースホルダで、ホバー/選択中の先頭1ファイルの
-        # 絶対パスに置換される(open.toml等のopenerルールと同じ記法)。
-        { on = [ "<A-c>" ]; run = "shell 'yazi-send-to-claude %s1'"; desc = "Send hovered file path to this workspace's Claude pane"; }
-      ];
     };
   };
 
@@ -684,7 +565,7 @@ in
     ;; として扱われる点に注意。
     (global-set-key (kbd "C-c C-i") 'eglot-find-implementation)
 
-    ;; M-. / M-, はOption+記号キーの同時押しになるため、herdr(Ghostty経由)では
+    ;; M-. / M-, はOption+記号キーの同時押しになるため、ターミナル経由では
     ;; 伝わらないことがある。C-c C-iと同じ理由で、Ctrlベースの確実に伝わる
     ;; キーにも同じコマンドを割り当てておく。
     (global-set-key (kbd "C-c .") 'xref-find-definitions)
@@ -734,57 +615,9 @@ in
     #   org.gradle.daemon.idletimeout=3600000
     # '';
 
-    # herdr: prefixキーをCtrl+Bのデフォルトから、Ghosttyのタブ切り替え(Cmd+T)と
-    # 衝突しないCtrl+Zに変更している。job control(SIGTSTP)のCtrl+Zとは競合するが、
-    # job controlは使わない運用のため許容している。
-    ".config/herdr/config.toml".text = ''
-      onboarding = false
-
-      [keys]
-      prefix = "ctrl+z"
-
-      # navigate mode(prefix+w)でのspaces上下移動に、デフォルトの矢印キーへ
-      # 追加してEmacs風のCtrl+n/Ctrl+pでも移動できるようにする。navigate mode中
-      # だけ有効なバインドなので、通常入力中のCtrl+n/Ctrl+pには影響しない。
-      navigate_workspace_up = ["up", "ctrl+p"]
-      navigate_workspace_down = ["down", "ctrl+n"]
-
-      # prefix+d: 左claude・中央シェル・右yazi(幅比3:5:2)の3ペイン構成で
-      # 新規ワークスペースを作る。shellは検出したままバックグラウンドで
-      # 実行され、ペイン自体の起動には関与しない(=herdr-dev-layoutの中で
-      # 明示的にpane splitとpane runを行っている)。
-      [[keys.command]]
-      key = "prefix+d"
-      type = "shell"
-      command = "herdr-dev-layout"
-
-      [ui]
-      # 左サイドバー(spaces/agents一覧)のデフォルト幅はワークスペース名の
-      # 長さに応じて自動スケーリングされる(既定26列、下限18〜上限36列)。
-      # ここを明示的に指定することで、常に約2/3の幅(18列=下限値)に固定する。
-      # sidebar_max_widthも同じ値に下げておかないと、長いワークスペース名が
-      # あるときに自動スケーリングでmax_widthまで広がってしまう。
-      sidebar_width = 18
-      sidebar_max_width = 18
-      # 境界線を共有せず隙間を空けることで、フォーカス中のペインの境界を
-      # 太く・見つけやすくする(線自体の太さを変える設定はherdrにないため)。
-      pane_gaps = true
-      # デフォルトのaccent(境界線・ハイライトの色)は紫系で、サイドバーの
-      # 選択ハイライト等と色味が近く埋もれて見えるため、パレット内で
-      # 最もコントラストの強い黄色(Catppuccin Mochaのyellowトークン)に
-      # 上書きしてフォーカス中のペインを目立たせる。
-      accent = "#f9e2af"
-
-      [theme]
-      # GhosttyとEmacsがCatppuccin Mochaなので揃える(herdrの組み込み
-      # "catppuccin"テーマはMocha相当で、herdr自体のデフォルト値でもある)。
-      name = "catppuccin"
-      auto_switch = false
-    '';
-
     # Ghostty: これまで~/.config/ghosttyを手動編集で管理していたが、
     # home.nixに移して他の設定と同様にNixで管理する。theme指定は
-    # herdr/Emacsと揃えたCatppuccin Mocha。background/foreground/cursor-color
+    # Emacsと揃えたCatppuccin Mocha。background/foreground/cursor-color
     # は手動運用時代からの上書きで、テーマ既定のbase(#1e1e2e)より一段暗い
     # crust(#11111b)を使う好みを引き継いでいる。
     ".config/ghostty/config".text = ''
